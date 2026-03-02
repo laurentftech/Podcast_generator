@@ -29,8 +29,11 @@ sys.modules['elevenlabs'] = mock_elevenlabs
 sys.modules['elevenlabs.client'] = mock_elevenlabs
 sys.modules['elevenlabs.core'] = MagicMock()
 
-# Mock keyring - use a mock that doesn't require a backend (handled in conftest.py)
-# keyring is now mocked in conftest.py autouse fixture
+# Mock keyring
+sys.modules['keyring'] = MagicMock()
+
+# IMPORTANT: Do NOT mock requests globally - it breaks other tests
+# requests needs to remain as the real module for app.py tests
 
 from generate_podcast import (
     generate,
@@ -347,8 +350,7 @@ class TestGetApiKey:
         
         logger = logging.getLogger("test")
         
-        # Pass parent_window to avoid prompting
-        result = get_api_key(status_callback=lambda x: None, logger=logger, service="gemini", parent_window=True)
+        result = get_api_key(status_callback=lambda x: None, logger=logger, service="gemini")
         assert result == "test_env_var_key"
 
     def test_get_api_key_elevenlabs_service(self, monkeypatch):
@@ -358,18 +360,18 @@ class TestGetApiKey:
         
         logger = logging.getLogger("test")
         
-        # Pass parent_window to avoid prompting
-        result = get_api_key(status_callback=lambda x: None, logger=logger, service="elevenlabs", parent_window=True)
+        result = get_api_key(status_callback=lambda x: None, logger=logger, service="elevenlabs")
         assert result == "test_elevenlabs_key"
 
     def test_get_api_key_prioritizes_env_over_keychain(self, monkeypatch):
         """Test that env var takes priority over keychain."""
+        import keyring
         monkeypatch.delenv("GEMINI_API_KEY", raising=False)
         monkeypatch.setenv("GEMINI_API_KEY", "env_priority_key")
+        monkeypatch.setattr(keyring, 'get_password', lambda *args: "keychain_key")
         
         logger = logging.getLogger("test")
         
-        # Pass parent_window to avoid prompting
-        result = get_api_key(status_callback=lambda x: None, logger=logger, service="gemini", parent_window=True)
+        result = get_api_key(status_callback=lambda x: None, logger=logger, service="gemini")
         # Env var should take priority
         assert result == "env_priority_key"
