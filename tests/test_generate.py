@@ -14,6 +14,12 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 # Mock heavy dependencies BEFORE importing generate_podcast
 # This avoids pydantic issues and other import errors
 
+MOCKED_MODULES = [
+    'google', 'google.genai', 'google.genai.types', 'google.genai.errors',
+    'elevenlabs', 'elevenlabs.client', 'elevenlabs.core',
+]
+original_modules = {name: sys.modules.get(name) for name in MOCKED_MODULES}
+
 # Mock google.genai
 mock_genai = MagicMock()
 mock_genai.errors = MagicMock()
@@ -45,6 +51,13 @@ from generate_podcast import (
     setup_logging,
     get_api_key,
 )
+
+# Restore the real modules: the other test files must not see these mocks
+for name, module in original_modules.items():
+    if module is None:
+        sys.modules.pop(name, None)
+    else:
+        sys.modules[name] = module
 
 
 class TestSanitizeAppSettings:
