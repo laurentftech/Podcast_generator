@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2.0.1] - 2026-12-12
+
+### Fixed
+- **Gemini TTS**: Migrated to the Gemini 3.8 TTS models (`gemini-3.8-flash-tts`, then `gemini-3.8-flash-lite-tts`) through the Interactions API. The previous preview models are shut down by Google on 2026-12-18; if one is still set in `GEMINI_TTS_MODEL`, it is ignored
+- **Gemini TTS**: A quota error (429) on one model no longer prevents the next model from being tried
+- **Web Interface**: Voice settings can no longer be saved with an empty voice, and are kept when the voice list is unavailable
+- **Command Line**: API keys set as environment variables are now used even without a `.env` file
+
+### Security
+- **Docker**: Added a `.dockerignore` so that a local `.env` file is never copied into the image
+
+### Changed
+- **Gemini annotations**: `[emotion]` annotations are now sent as style instructions instead of being converted to parentheses
+
 ## [2.0.0b27]
 
 ### Added

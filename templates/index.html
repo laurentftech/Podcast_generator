@@ -836,7 +836,7 @@
                 const voices = (providerToRender === 'elevenlabs') ? allVoices.elevenlabs : allVoices.gemini;
 
                 if (!voices || (providerToRender === 'elevenlabs' && voices.length === 0)) {
-                    voiceSettingsContainer.innerHTML = '<p>No voices available for this provider. Please check your API key and try again.</p>';
+                    voiceSettingsContainer.innerHTML = '<p>No voices available for this provider. Please check your API key and the server's network connection, then try again.</p>';
                     return;
                 }
 
@@ -970,7 +970,12 @@
                 const newProvider = modalProvider; // Use the provider selected in the modal
                 const newSpeakerVoices = {};
                 const newSpeakerVoicesElevenlabs = {};
-                const selects = voiceSettingsContainer.querySelectorAll('select');
+                const selects = [...voiceSettingsContainer.querySelectorAll('select')];
+                const speakersWithoutVoice = selects.filter(select => !select.value).map(select => select.dataset.speaker);
+                if (speakersWithoutVoice.length > 0) {
+                    alert(`Please select a voice for: ${speakersWithoutVoice.join(', ')}`);
+                    return;
+                }
                 selects.forEach(select => {
                     const speaker = select.dataset.speaker;
                     const voice = select.value;
@@ -981,10 +986,12 @@
                         newSpeakerVoices[speaker] = `${voice} - ${allVoices.gemini[voice]}`;
                     }
                 });
+                // Without any selector (e.g. the voices could not be fetched), keep the voices already saved.
+                const hasVoices = selects.length > 0;
                 const settingsToSave = {
                     tts_provider: newProvider,
-                    speaker_voices: newProvider === 'gemini' ? newSpeakerVoices : currentSettings.speaker_voices,
-                    speaker_voices_elevenlabs: newProvider === 'elevenlabs' ? newSpeakerVoicesElevenlabs : currentSettings.speaker_voices_elevenlabs,
+                    speaker_voices: hasVoices && newProvider === 'gemini' ? newSpeakerVoices : currentSettings.speaker_voices,
+                    speaker_voices_elevenlabs: hasVoices && newProvider === 'elevenlabs' ? newSpeakerVoicesElevenlabs : currentSettings.speaker_voices_elevenlabs,
                 };
                 try {
                     const response = await fetch('/api/settings', {

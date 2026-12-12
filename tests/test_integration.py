@@ -21,7 +21,6 @@ Guest: Indeed it is.
 """
 
 @pytest.mark.skipif(not os.environ.get("GEMINI_API_KEY"), reason="GEMINI_API_KEY not set")
-@pytest.mark.skipif(not os.environ.get("GEMINI_API_KEY"), reason="GEMINI_API_KEY not set")
 def test_gemini_integration():
     """Test actual generation with Gemini API."""
     api_key = os.environ["GEMINI_API_KEY"]
@@ -64,7 +63,6 @@ def test_gemini_integration():
             os.remove(output_path)
 
 @pytest.mark.skipif(not os.environ.get("ELEVENLABS_API_KEY"), reason="ELEVENLABS_API_KEY not set")
-@pytest.mark.skipif(not os.environ.get("ELEVENLABS_API_KEY"), reason="ELEVENLABS_API_KEY not set")
 def test_elevenlabs_integration():
     """Test actual generation with ElevenLabs API."""
     api_key = os.environ["ELEVENLABS_API_KEY"]
@@ -77,8 +75,8 @@ def test_elevenlabs_integration():
         app_settings = {
             "tts_provider": "elevenlabs",
             "speaker_voices_elevenlabs": {
-                "Host": "21m00Tcm4TlvDq8ikWAM", # Rachel
-                "Guest": "AZnzlk1XvdvUeBnXmlld"  # Domi
+                "Host": "CwhRBWXzGAHq8TQ4Fs17", # Roger
+                "Guest": "EXAVITQu4vr4xnSDxMaL"  # Sarah
             }
         }
         

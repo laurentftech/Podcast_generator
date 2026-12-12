@@ -97,7 +97,7 @@ Que dis-je, c’est un cap ? … C’est une péninsule ! »
 D’écritoire, monsieur, ou de boîte à ciseaux ? »
 ```
 
-💡 Note on Annotations: The app uses square brackets [emotion] for ElevenLabs' emotional cues. If you use Gemini, the app will automatically convert them to parentheses (emotion) for you.
+💡 Note on Annotations: The app uses square brackets [emotion] for ElevenLabs' emotional cues. If you use Gemini, the app will automatically convert them to Gemini's style instructions for you.
 
 ---
 

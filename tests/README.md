@@ -147,7 +147,7 @@ Tests for various Flask API endpoints:
 
 Tests for the `/api/status` Flask endpoint that displays TTS provider and model information:
 
-- **test_status_returns_gemini_default_model**: Verifies that the default Gemini model (`gemini-2.5-pro-preview-tts`) is returned when no environment variable is set
+- **test_status_returns_gemini_default_model**: Verifies that the default Gemini model (`gemini-3.8-flash-tts`) is returned when no environment variable is set
 - **test_status_returns_gemini_custom_model**: Verifies that a custom model from `GEMINI_TTS_MODEL` environment variable is returned
 - **test_status_returns_elevenlabs_model**: Verifies that "Eleven v3" is returned for ElevenLabs provider
 - **test_status_elevenlabs_without_api_key**: Tests proper handling when ElevenLabs API key is missing
@@ -182,7 +182,7 @@ Tests for the `extract_filename_from_script()` function:
 
 Tests for the GeminiTTS class model selection logic:
 
-- **test_default_model_is_pro**: Verifies that `gemini-2.5-pro-preview-tts` is used as the default model
+- **test_default_models**: Verifies that `gemini-3.8-flash-tts` is used as the default model
 - **test_custom_model_from_env**: Verifies that a custom model from environment variable is used correctly
 - **test_model_fallback_order**: Verifies that models are tried in the correct fallback order
 - **test_models_to_try_list_uniqueness**: Ensures that when the custom model equals the default, it's not duplicated in the fallback list

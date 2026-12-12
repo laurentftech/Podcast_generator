@@ -13,6 +13,25 @@ SERVICE_CONFIG = {
     }
 }
 
+# Gemini TTS models, in order of preference
+GEMINI_TTS_MODELS = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"]
+
+# Preview models shut down by Google on 2026-12-18. They may still be set in existing .env files.
+RETIRED_GEMINI_TTS_MODELS = {
+    "gemini-2.5-pro-preview-tts",
+    "gemini-2.5-flash-preview-tts",
+    "gemini-3.1-flash-tts-preview",
+}
+
+
+def get_gemini_tts_models() -> list:
+    """Returns the TTS models to try: GEMINI_TTS_MODEL first (unless retired), then the defaults."""
+    custom_model = os.environ.get("GEMINI_TTS_MODEL", "").strip()
+    if not custom_model or custom_model in RETIRED_GEMINI_TTS_MODELS:
+        return list(GEMINI_TTS_MODELS)
+    return list(dict.fromkeys([custom_model, *GEMINI_TTS_MODELS]))
+
+
 # Gemini available voices
 AVAILABLE_VOICES = {
     "Zephyr": "Bright",

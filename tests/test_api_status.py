@@ -52,20 +52,20 @@ class TestAPIStatusEndpoint:
 
         data = json.loads(response.data)
         assert data['provider_name'] == 'Gemini'
-        assert data['model_name'] == 'gemini-2.5-pro-preview-tts'
+        assert data['model_name'] == 'gemini-3.8-flash-tts'
         assert data['quota_text'] is None
 
     def test_status_returns_gemini_custom_model(self, client, mock_settings, monkeypatch):
         """Test that /api/status returns custom Gemini model from environment variable."""
         # Set custom model
-        monkeypatch.setenv("GEMINI_TTS_MODEL", "gemini-2.5-flash-preview-tts")
+        monkeypatch.setenv("GEMINI_TTS_MODEL", "gemini-3.8-flash-lite-tts")
 
         response = client.get('/api/status')
         assert response.status_code == 200
 
         data = json.loads(response.data)
         assert data['provider_name'] == 'Gemini'
-        assert data['model_name'] == 'gemini-2.5-flash-preview-tts'
+        assert data['model_name'] == 'gemini-3.8-flash-lite-tts'
 
     def test_status_returns_elevenlabs_model(self, client, temp_settings_dir, monkeypatch):
         """Test that /api/status returns Eleven v3 for ElevenLabs provider."""
@@ -116,8 +116,8 @@ class TestAPIStatusEndpoint:
     def test_status_with_different_gemini_models(self, client, mock_settings, monkeypatch):
         """Test that /api/status correctly reflects different Gemini model configurations."""
         test_models = [
-            "gemini-2.5-pro-preview-tts",
-            "gemini-2.5-flash-preview-tts",
+            "gemini-3.8-flash-tts",
+            "gemini-3.8-flash-lite-tts",
             "gemini-experimental-tts"
         ]
 

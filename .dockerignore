@@ -1,0 +1,30 @@
+# Secrets: never ship them in an image
+.env
+.env.*
+!.env.example
+
+# User data and local files
+config/analysis_prompt.txt
+logs/
+instance/
+
+# Development files
+.git/
+.github/
+.claude/
+.code-review-graph/
+.idea/
+.kilocode/
+.openlore/
+.spec-gen/
+.pytest_cache/
+**/__pycache__/
+**/.DS_Store
+*.egg-info/
+build/
+dist/
+htmlcov/
+.coverage
+openspec/
+tests/
+CLAUDE.md

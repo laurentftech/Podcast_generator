@@ -1,162 +1,140 @@
-"""Tests for Gemini TTS model selection."""
-import os
-import pytest
-from unittest.mock import Mock, patch, MagicMock
+"""Tests for Gemini TTS model selection, request building and streaming."""
+import base64
+import json
 import sys
 from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
 
 # Add parent directory to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-import generate_podcast
+from config import get_gemini_tts_models
 from generate_podcast import GeminiTTS
+
+VOICES = {"John": "Schedar", "Samantha": "Zephyr"}
+SCRIPT = "John: [playful] Hello\nSamantha: Hi"
+PCM = b"\x01\x00" * 100
+
+
+def fake_response(status_code=200, events=None, error=None):
+    response = MagicMock()
+    response.__enter__.return_value = response
+    response.status_code = status_code
+    response.ok = status_code < 400
+    response.json.return_value = {"error": {"code": status_code, "message": error}}
+    lines = [b"data: " + json.dumps(e).encode() for e in events or []]
+    response.iter_lines.return_value = lines + [b"", b"data: [DONE]"]
+    return response
+
+
+def audio_event():
+    return {"event_type": "step.delta", "delta": {
+        "type": "audio", "mime_type": "audio/l16", "sample_rate": 24000, "data": base64.b64encode(PCM).decode()}}
+
+
+def completed_event(status="completed"):
+    return {"event_type": "interaction.completed", "interaction": {"status": status}}
+
+
+def synthesize(responses, **kwargs):
+    """Runs synthesize() against fake responses. Returns (requested models, convert mock)."""
+    with patch("generate_podcast.requests.post", side_effect=responses) as post, \
+            patch("generate_podcast._ffmpeg_convert_inline_audio_chunks", return_value="out.mp3") as convert:
+        try:
+            GeminiTTS("key").synthesize(SCRIPT, VOICES, "out.mp3", status_callback=lambda _: None, **kwargs)
+        finally:
+            synthesize.models = [call.kwargs["json"]["model"] for call in post.call_args_list]
+    return synthesize.models, convert
 
 
 class TestGeminiModelSelection:
-    """Tests for GeminiTTS model selection and defaults."""
-
-    def test_default_model_is_pro(self, monkeypatch):
-        """Test that the default Gemini model is gemini-2.5-pro-preview-tts."""
-        # Ensure no environment variable is set
+    def test_default_models(self, monkeypatch):
         monkeypatch.delenv("GEMINI_TTS_MODEL", raising=False)
+        assert get_gemini_tts_models() == ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"]
 
-        # Mock the genai client and its methods
-        with patch('generate_podcast.genai.Client') as mock_client:
-            mock_instance = MagicMock()
-            mock_client.return_value = mock_instance
+    def test_custom_model_is_tried_first(self, monkeypatch):
+        monkeypatch.setenv("GEMINI_TTS_MODEL", "custom-tts")
+        assert get_gemini_tts_models() == ["custom-tts", "gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"]
 
-            # Mock the generate_content_stream to avoid actual API calls
-            mock_chunk = MagicMock()
-            mock_chunk.candidates = []
-            mock_instance.models.generate_content_stream.return_value = [mock_chunk]
+    def test_no_duplicates(self, monkeypatch):
+        monkeypatch.setenv("GEMINI_TTS_MODEL", "gemini-3.8-flash-lite-tts")
+        assert get_gemini_tts_models() == ["gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts"]
 
-            gemini_tts = GeminiTTS(api_key="test_key")
-
-            # Create a simple script
-            script = "John: Hello"
-            speaker_mapping = {"John": "Puck"}
-
-            # Mock the status callback
-            status_callback = Mock()
-
-            try:
-                # Try to synthesize - we expect it to attempt using the default model
-                gemini_tts.synthesize(
-                    script_text=script,
-                    speaker_mapping=speaker_mapping,
-                    output_filepath="/tmp/test_output.mp3",
-                    status_callback=status_callback
-                )
-            except Exception:
-                # We expect this to fail because we're mocking, but we can check the calls
-                pass
-
-            # Check that status_callback was called with the default model
-            call_args = [str(call) for call in status_callback.call_args_list]
-            assert any("gemini-2.5-pro-preview-tts" in str(arg) for arg in call_args), \
-                f"Default model should be gemini-2.5-pro-preview-tts. Calls: {call_args}"
-
-    def test_custom_model_from_env(self, monkeypatch):
-        """Test that custom model from environment variable is used."""
-        # Set custom model
-        monkeypatch.setenv("GEMINI_TTS_MODEL", "gemini-2.5-flash-preview-tts")
-
-        # Read the environment variable to verify it was set correctly
-        env_model = os.environ.get("GEMINI_TTS_MODEL", "gemini-2.5-pro-preview-tts")
-        assert env_model == "gemini-2.5-flash-preview-tts"
-
-        with patch('generate_podcast.genai.Client') as mock_client:
-            mock_instance = MagicMock()
-            mock_client.return_value = mock_instance
-
-            mock_chunk = MagicMock()
-            mock_chunk.candidates = []
-            mock_instance.models.generate_content_stream.return_value = [mock_chunk]
-
-            gemini_tts = GeminiTTS(api_key="test_key")
-
-            script = "John: Hello"
-            speaker_mapping = {"John": "Puck"}
-            status_callback = Mock()
-
-            try:
-                gemini_tts.synthesize(
-                    script_text=script,
-                    speaker_mapping=speaker_mapping,
-                    output_filepath="/tmp/test_output.mp3",
-                    status_callback=status_callback
-                )
-            except Exception:
-                pass
-
-            # Check that the custom model was used
-            call_args = [str(call) for call in status_callback.call_args_list]
-            assert any("gemini-2.5-flash-preview-tts" in str(arg) for arg in call_args), \
-                f"Custom model should be used. Calls: {call_args}"
-
-    def test_model_fallback_order(self, monkeypatch):
-        """Test that models are tried in the correct fallback order."""
-        monkeypatch.delenv("GEMINI_TTS_MODEL", raising=False)
-
-        with patch('generate_podcast.genai.Client') as mock_client:
-            mock_instance = MagicMock()
-            mock_client.return_value = mock_instance
-
-            # Make generate_content_stream raise an error to trigger fallback
-            mock_instance.models.generate_content_stream.side_effect = Exception("Model error")
-
-            gemini_tts = GeminiTTS(api_key="test_key")
-
-            script = "John: Hello"
-            speaker_mapping = {"John": "Puck"}
-            status_callback = Mock()
-
-            with pytest.raises(Exception):
-                gemini_tts.synthesize(
-                    script_text=script,
-                    speaker_mapping=speaker_mapping,
-                    output_filepath="/tmp/test_output.mp3",
-                    status_callback=status_callback
-                )
-
-            # Check that the status callback was called with model names in order
-            call_args = [str(call) for call in status_callback.call_args_list]
-            call_text = " ".join(call_args)
-
-            # Should try gemini-2.5-pro-preview-tts first (the default)
-            assert "gemini-2.5-pro-preview-tts" in call_text, \
-                f"Should attempt default model first. Calls: {call_args}"
-
-    def test_models_to_try_list_uniqueness(self, monkeypatch):
-        """Test that when custom model equals default, it's not duplicated in the list."""
-        # Set the custom model to be the same as default
+    def test_retired_model_is_ignored(self, monkeypatch):
         monkeypatch.setenv("GEMINI_TTS_MODEL", "gemini-2.5-pro-preview-tts")
+        assert get_gemini_tts_models()[0] == "gemini-3.8-flash-tts"
 
-        with patch('generate_podcast.genai.Client') as mock_client:
-            mock_instance = MagicMock()
-            mock_client.return_value = mock_instance
 
-            # Make it fail immediately so we can check the attempts
-            mock_instance.models.generate_content_stream.side_effect = Exception("Model error")
+class TestGeminiRequest:
+    def test_annotations_become_styles(self):
+        content, speech_config = GeminiTTS._build_request(
+            "Read warmly\nJohn: [sad] Bye. [happy] Hi!\nSamantha: Hello", VOICES)
+        assert [(p["text"], p["annotations"][0]["speaker"], p["annotations"][0]["style"]) for p in content] == [
+            ("Bye.", "John", "Read warmly, sad"),
+            ("Hi!", "John", "Read warmly, happy"),
+            ("Hello", "Samantha", "Read warmly"),
+        ]
+        assert speech_config == {"speakers": [
+            {"speaker": "John", "voice": "Schedar"}, {"speaker": "Samantha", "voice": "Zephyr"}]}
 
-            gemini_tts = GeminiTTS(api_key="test_key")
+    def test_only_voices_used_by_the_script_are_sent(self):
+        content, speech_config = GeminiTTS._build_request("John: Hello", {**VOICES, "Bob": "Puck"})
+        assert content == [{"type": "text", "text": "Hello"}]
+        assert speech_config == [{"voice": "Schedar"}]
 
-            script = "John: Hello"
-            speaker_mapping = {"John": "Puck"}
-            status_callback = Mock()
+    def test_text_without_speaker(self):
+        content, speech_config = GeminiTTS._build_request("Hello world", VOICES)
+        assert content == [{"type": "text", "text": "Hello world"}]
+        assert speech_config == [{"voice": "Schedar"}]
 
-            with pytest.raises(Exception):
-                gemini_tts.synthesize(
-                    script_text=script,
-                    speaker_mapping=speaker_mapping,
-                    output_filepath="/tmp/test_output.mp3",
-                    status_callback=status_callback
-                )
+    @pytest.mark.parametrize("script", ["John: a\nSamantha: b\nBob: c", "Alice: a", "John: [sad]"])
+    def test_invalid_scripts(self, script):
+        with pytest.raises(ValueError):
+            GeminiTTS._build_request(script, {**VOICES, "Bob": "Puck"})
 
-            # Count how many times the default model was attempted
-            call_args = [str(call) for call in status_callback.call_args_list]
-            pro_attempts = sum(1 for arg in call_args if "gemini-2.5-pro-preview-tts" in str(arg))
 
-            # Should only attempt pro model once, not twice (no duplicates)
-            assert pro_attempts == 1, \
-                f"Pro model should only be attempted once when set as custom. Attempts: {pro_attempts}"
+class TestGeminiStreaming:
+    @pytest.fixture(autouse=True)
+    def default_models(self, monkeypatch):
+        monkeypatch.delenv("GEMINI_TTS_MODEL", raising=False)
+
+    def test_success(self):
+        models, convert = synthesize([fake_response(events=[audio_event(), audio_event(), completed_event()])])
+        assert models == ["gemini-3.8-flash-tts"]
+        assert convert.call_args.args[:2] == ([PCM, PCM], "audio/l16;rate=24000")
+
+    @pytest.mark.parametrize("failure", [
+        dict(status_code=429, error="quota"),
+        dict(events=[audio_event()]),  # Stream cut before the end
+        dict(events=[audio_event(), completed_event("incomplete")]),
+        dict(events=[completed_event()]),  # No audio
+        dict(events=[{"event_type": "error", "error": {"message": "boom"}}]),
+    ])
+    def test_falls_back_to_next_model(self, failure):
+        success = fake_response(events=[audio_event(), completed_event()])
+        models, convert = synthesize([fake_response(**failure), success])
+        assert models == ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"]
+        assert convert.call_args.args[0] == [PCM]
+
+    def test_quota_exceeded_on_all_models(self):
+        with pytest.raises(Exception, match="Quota Exceeded"):
+            synthesize([fake_response(429, error="quota")] * 2)
+
+    def test_unauthorized_key_is_not_retried(self):
+        with pytest.raises(Exception, match="bad key"):
+            synthesize([fake_response(403, error="bad key")])
+        assert len(synthesize.models) == 1
+
+    def test_stop_during_streaming(self):
+        stop_event = MagicMock()
+        stop_event.is_set.side_effect = [False, True]
+        with pytest.raises(Exception, match="stopped by user"):
+            synthesize([fake_response(events=[audio_event()])], stop_event=stop_event)
+
+    def test_error_wrapped_in_a_list(self):
+        response = fake_response(400)
+        response.json.return_value = [{"error": {"code": 400, "message": "API key not valid"}}]
+        with pytest.raises(Exception, match="API key not valid"):
+            synthesize([response, response])

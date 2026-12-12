@@ -1,7 +1,7 @@
 from flask import Flask, render_template, request, jsonify, send_from_directory
 from generate_podcast import generate, DEFAULT_INSTRUCTION, DEFAULT_SCRIPT, setup_logging, validate_speakers, update_elevenlabs_quota
 from utils import sanitize_text, get_asset_path, get_app_data_dir
-from config import AVAILABLE_VOICES, DEFAULT_APP_SETTINGS, DEMO_AVAILABLE
+from config import AVAILABLE_VOICES, DEFAULT_APP_SETTINGS, DEMO_AVAILABLE, get_gemini_tts_models
 from create_demo import create_html_demo_whisperx
 from transcript_analyzer import generate_analysis_docx, get_analysis_prompt_path
 import os
@@ -177,7 +177,7 @@ def get_status():
         model_name = "Eleven v3"
     elif provider == "gemini":
         # Get the Gemini model name from environment or use default
-        model_name = os.environ.get("GEMINI_TTS_MODEL", "gemini-2.5-pro-preview-tts")
+        model_name = get_gemini_tts_models()[0]
 
     provider_display = "ElevenLabs" if provider == "elevenlabs" else "Gemini"
 

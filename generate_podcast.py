@@ -1,9 +1,8 @@
 import argparse
+import base64
 import sys
 import traceback
 from dotenv import load_dotenv
-from google import genai
-from google.genai import errors, types
 from elevenlabs.client import ElevenLabs
 from elevenlabs.core import ApiError
 import os
@@ -19,6 +18,7 @@ import keyring  # For secure credential storage
 
 import re
 import requests
+from config import get_gemini_tts_models
 from utils import get_app_data_dir, find_ffmpeg_path, sanitize_app_settings_for_backend, sanitize_text
 
 # Global logger instance - initialized once when module is imported
@@ -65,7 +65,7 @@ def setup_logging() -> logging.Logger:
 def get_api_key(status_callback, logger: logging.Logger, parent_window=None, service: str = "gemini") -> Optional[str]:
     """
     Finds the API key securely for a given service ("gemini" or "elevenlabs").
-    1. (Developer) Looks for a local .env file (GEMINI_API_KEY / ELEVENLABS_API_KEY).
+    1. (Developer) Looks for GEMINI_API_KEY / ELEVENLABS_API_KEY in the environment or a local .env file.
     2. (User) Looks for the key in the system keychain.
     3. (Migration) Looks for an old, insecure .env file and migrates it to the keychain.
     4. (First launch) Asks the user for the key and saves it to the keychain.
@@ -86,9 +86,9 @@ def get_api_key(status_callback, logger: logging.Logger, parent_window=None, ser
         if os.path.exists(dev_dotenv_path):
             logger.info(f"Development .env file found. Using this key if present.")
             load_dotenv(dotenv_path=dev_dotenv_path)
-            dev_key = os.environ.get(ENV_VAR)
-            if dev_key:
-                return dev_key
+        dev_key = os.environ.get(ENV_VAR)
+        if dev_key:
+            return dev_key
 
     # --- 2. For users: search in the secure keychain ---
     api_key = keyring.get_password(SERVICE_NAME, ACCOUNT_NAME)
@@ -147,83 +147,223 @@ class TTSProvider:
         raise NotImplementedError
 
 
+SPEAKER_LINE_PATTERN = r"^\s*([^:]+?)\s*:\s*(.+)$"
+
+
+def parse_script_segments(script_text: str) -> List[Tuple[str, str]]:
+    """Splits a script into (speaker, text) turns. Text before the first speaker is ignored."""
+    segments = []
+    current_speaker = None
+    current_text_lines = []
+
+    for raw_line in script_text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+
+        match = re.match(SPEAKER_LINE_PATTERN, line)
+        
+        if match:
+            # This is a new speaker line.
+            # First, save the previous speaker's collected text if it exists.
+            if current_speaker and current_text_lines:
+                full_text = " ".join(current_text_lines)
+                # Sanitize the joined text, then remove any newlines.
+                sanitized_text = sanitize_text(full_text).replace('\n', ' ').replace('\r', '')
+                if sanitized_text:
+                    segments.append((current_speaker, sanitized_text))
+
+            # Start the new speaker's block.
+            current_speaker = match.group(1).strip()
+            current_text_lines = [match.group(2).strip()]
+        elif current_speaker:
+            # This is a continuation of the current speaker's dialogue.
+            current_text_lines.append(line)
+
+    # After the loop, add the last speaker's segment if it exists.
+    if current_speaker and current_text_lines:
+        full_text = " ".join(current_text_lines)
+        sanitized_text = sanitize_text(full_text).replace('\n', ' ').replace('\r', '')
+        if sanitized_text:
+            segments.append((current_speaker, sanitized_text))
+    
+    return segments
+
+
+def _extract_script_instruction(script_text: str) -> str:
+    """Returns the reading instruction written before the first speaker line, if any."""
+    instruction_lines = []
+    for line in script_text.splitlines():
+        if re.match(SPEAKER_LINE_PATTERN, line):
+            return " ".join(instruction_lines)
+        if line.strip():
+            instruction_lines.append(line.strip())
+    return ""  # No speaker line: the whole text is meant to be read.
+
+
+def _split_annotations(text: str) -> List[Tuple[str, str]]:
+    """Splits '[sad] Hello. [happy] Hi!' into [('sad', 'Hello.'), ('happy', 'Hi!')]."""
+    result = []
+    pending = []
+    pieces = re.split(r"\[([^\[\]]*)\]", text)
+    for i, piece in enumerate(pieces):
+        piece = piece.strip()
+        if i % 2:
+            if piece:
+                pending.append(piece)
+        elif re.search(r"\w", piece):
+            result.append((", ".join(pending), piece))
+            pending = []
+        elif piece and result:
+            # Punctuation alone cannot be spoken: keep it with the previous text.
+            result[-1] = (result[-1][0], result[-1][1] + piece)
+    return result
+
+
+GEMINI_INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
+
+
+class GeminiAPIError(Exception):
+    """An error returned by the Gemini API for a given model."""
+
+    def __init__(self, message: str, code: Optional[int] = None):
+        super().__init__(message)
+        self.code = code
+
+
 class GeminiTTS(TTSProvider):
+    """
+    Gemini TTS through the Interactions API.
+
+    Gemini 3.8 TTS reads the text verbatim: the speaker and the delivery style must be
+    sent as 'speech_metadata' annotations instead of being written in the prompt.
+    """
+
     def __init__(self, api_key: str):
         self.api_key = api_key
 
     def synthesize(self, script_text: str, speaker_mapping: dict, output_filepath: str, status_callback=print, stop_event: Optional[threading.Event] = None) -> str:
         logger = logging.getLogger("PodcastGenerator")
-        client = genai.Client(api_key=self.api_key)
+        content, speech_config = self._build_request(script_text, speaker_mapping)
 
-        gemini_script = script_text.replace('[', '(').replace(']', ')')
-        logger.info("Converted script annotations from [] to () for Gemini.")
-
-        # Get model from environment variable or use defaults
-        primary_model = os.environ.get("GEMINI_TTS_MODEL", "gemini-2.5-pro-preview-tts")
-        models_to_try = [primary_model, "gemini-2.5-pro-preview-tts", "gemini-2.5-flash-preview-tts"]
-        # Remove duplicates while preserving order
-        models_to_try = list(dict.fromkeys(models_to_try))
-
-        contents = [types.Content(role="user", parts=[types.Part.from_text(text=gemini_script)])]
-
-        num_speakers = len(speaker_mapping)
-        if num_speakers == 1:
-            speech_config = types.SpeechConfig(voice_config=types.VoiceConfig(prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=list(speaker_mapping.values())[0])))
-            logger.info("Using Gemini single-speaker configuration.")
-        elif num_speakers == 2:
-            speech_config = types.SpeechConfig(multi_speaker_voice_config=types.MultiSpeakerVoiceConfig(speaker_voice_configs=[
-                types.SpeakerVoiceConfig(speaker=speaker_name, voice_config=types.VoiceConfig(prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice_name)))
-                for speaker_name, voice_name in speaker_mapping.items()
-            ]))
-            logger.info("Using Gemini multi-speaker configuration.")
-        else:
-            raise ValueError(f"Gemini TTS requires 1 or 2 speakers, but {num_speakers} were provided.")
-
-        generate_content_config = types.GenerateContentConfig(temperature=1, response_modalities=["audio"], speech_config=speech_config)
-
-        for i, model_name in enumerate(models_to_try):
+        last_error = None
+        for model_name in get_gemini_tts_models():
             if stop_event and stop_event.is_set():
                 raise Exception("Generation stopped by user.")
+            if last_error:
+                status_callback("Trying next model...")
             status_callback(f"\nAttempting generation with model: {model_name}...")
             try:
-                audio_chunks = []
-                final_mime_type = ""
-                for chunk in client.models.generate_content_stream(model=model_name, contents=contents, config=generate_content_config):
+                audio_chunks, mime_type = self._stream_audio(model_name, content, speech_config, stop_event)
+            except GeminiAPIError as e:
+                # Quotas are set per model, so a 429 on one model does not rule out the next one.
+                logger.warning(f"API error with model '{model_name}': {e}")
+                last_error = e
+                # An invalid or unauthorized key fails the same way for every model.
+                if e.code in (401, 403):
+                    break
+                continue
+            status_callback(f"Audio generated successfully via {model_name}.")
+            return _ffmpeg_convert_inline_audio_chunks(audio_chunks, mime_type, output_filepath, status_callback)
+
+        if last_error.code == 429:
+            raise Exception(f"Gemini API Quota Exceeded (Resource Exhausted). Please try again later. Details: {last_error}")
+        raise Exception(f"Gemini API Error: {last_error}")
+
+    @staticmethod
+    def _build_request(script_text: str, speaker_mapping: Dict[str, str]) -> Tuple[List[dict], Any]:
+        """Converts the script into the 'content' and 'speech_config' of an Interactions API request."""
+        segments = parse_script_segments(script_text)
+        # The settings may define more voices than the script uses: only send the ones needed.
+        used_speakers = list(dict.fromkeys(speaker for speaker, _ in segments))
+        unmapped = [speaker for speaker in used_speakers if not speaker_mapping.get(speaker)]
+        if unmapped:
+            raise ValueError(f"No voice configured for speakers: {', '.join(unmapped)}")
+        if not segments:
+            # Plain text without any "Speaker:" line is read by the first configured voice.
+            used_speakers = list(speaker_mapping)[:1]
+            segments = [(speaker, sanitize_text(script_text)) for speaker in used_speakers]
+        if not 1 <= len(used_speakers) <= 2:
+            raise ValueError(f"Gemini TTS requires 1 or 2 speakers, but {len(used_speakers)} were provided.")
+
+        multi_speaker = len(used_speakers) == 2
+        instruction = _extract_script_instruction(script_text)
+        content = []
+        for speaker, text in segments:
+            for annotation, spoken_text in _split_annotations(text):
+                metadata = {"type": "speech_metadata"}
+                if multi_speaker:
+                    metadata["speaker"] = speaker
+                style = ", ".join(filter(None, [instruction, annotation]))
+                if style:
+                    metadata["style"] = style
+                part = {"type": "text", "text": spoken_text}
+                if len(metadata) > 1:
+                    part["annotations"] = [metadata]
+                content.append(part)
+        if not content:
+            raise ValueError("The script does not contain any text to read.")
+
+        if multi_speaker:
+            speech_config = {"speakers": [{"speaker": name, "voice": speaker_mapping[name]} for name in used_speakers]}
+        else:
+            speech_config = [{"voice": speaker_mapping[used_speakers[0]]}]
+        return content, speech_config
+
+    def _stream_audio(self, model_name: str, content: List[dict], speech_config: Any, stop_event: Optional[threading.Event]) -> Tuple[List[bytes], str]:
+        """Streams the audio of one request. Raises GeminiAPIError unless the audio is complete."""
+        payload = {
+            "model": model_name,
+            "input": [{"type": "user_input", "content": content}],
+            "response_format": {"type": "audio"},
+            "generation_config": {"speech_config": speech_config},
+            "stream": True,
+        }
+        audio_chunks = []
+        mime_type = ""
+        status = None
+        try:
+            with requests.post(GEMINI_INTERACTIONS_URL, headers={"x-goog-api-key": self.api_key}, json=payload, stream=True, timeout=(10, 300)) as response:
+                if not response.ok:
+                    raise GeminiAPIError(self._error_message(response), response.status_code)
+                for line in response.iter_lines():
                     if stop_event and stop_event.is_set():
                         raise Exception("Generation stopped by user during streaming.")
-                    if not (chunk.candidates and chunk.candidates[0].content and chunk.candidates[0].content.parts):
+                    if not line.startswith(b"data:"):
                         continue
-                    part = chunk.candidates[0].content.parts[0]
-                    if part.inline_data and part.inline_data.data:
-                        audio_chunks.append(part.inline_data.data)
-                        if not final_mime_type:
-                            final_mime_type = part.inline_data.mime_type
-                    else:
-                        status_callback(chunk.text)
-                if not audio_chunks:
-                    raise errors.GoogleAPICallError("No audio data was generated by the model.")
-                status_callback(f"Audio generated successfully via {model_name}.")
-                return _ffmpeg_convert_inline_audio_chunks(audio_chunks, final_mime_type, output_filepath, status_callback)
-            except errors.APIError as e:
-                logger.warning(f"API error with model '{model_name}': {e}")
-                
-                # Check for Resource Exhausted (429)
-                if e.code == 429 or "RESOURCE_EXHAUSTED" in str(e):
-                    raise Exception("Gemini API Quota Exceeded (Resource Exhausted). Please try again later.")
-                
-                if i < len(models_to_try) - 1:
-                    status_callback("Trying next model...")
-                else:
-                    # Try to extract a cleaner error message
-                    error_msg = str(e)
-                    try:
-                        # Attempt to parse JSON error if present in the string representation
-                        if hasattr(e, 'message'):
-                             error_msg = e.message
-                    except:
-                        pass
-                    raise Exception(f"Gemini API Error: {error_msg}")
-        raise Exception("Audio generation failed after trying all available models.")
+                    data = line[len(b"data:"):].strip()
+                    if data == b"[DONE]":
+                        break
+                    event = json.loads(data)
+                    if event.get("error"):
+                        error = event["error"]
+                        raise GeminiAPIError(error.get("message") or str(error), error.get("code"))
+                    delta = event.get("delta") or {}
+                    if delta.get("type") == "audio" and delta.get("data"):
+                        audio_chunks.append(base64.b64decode(delta["data"]))
+                        if not mime_type:
+                            mime_type = f"{delta.get('mime_type', 'audio/l16')};rate={delta.get('sample_rate', 24000)}"
+                    if event.get("event_type") == "interaction.completed":
+                        status = (event.get("interaction") or {}).get("status")
+        except (requests.RequestException, ValueError) as e:
+            raise GeminiAPIError(f"Connection to the Gemini API failed: {e}")
+
+        if status != "completed":
+            raise GeminiAPIError(f"The audio stream ended before completion (status: {status}).")
+        if not audio_chunks:
+            raise GeminiAPIError("No audio data was generated by the model.")
+        return audio_chunks, mime_type
+
+    @staticmethod
+    def _error_message(response: requests.Response) -> str:
+        try:
+            body = response.json()
+            # Streaming requests may return the error wrapped in a list.
+            if isinstance(body, list):
+                body = body[0]
+            return body["error"]["message"]
+        except (ValueError, KeyError, IndexError, TypeError):
+            return f"HTTP {response.status_code}"
 
 
 class ElevenLabsTTS(TTSProvider):
@@ -233,7 +373,7 @@ class ElevenLabsTTS(TTSProvider):
         self.logger = logging.getLogger("PodcastGenerator")
 
     def synthesize(self, script_text: str, speaker_mapping: Dict[str, str], output_filepath: str, status_callback=print, stop_event: Optional[threading.Event] = None) -> str:
-        segments = self._parse_script_segments(script_text)
+        segments = parse_script_segments(script_text)
         if not segments:
             raise ValueError("No valid dialogue segments found in the script. Ensure lines are in 'Speaker: Text' format.")
 
@@ -280,44 +420,6 @@ class ElevenLabsTTS(TTSProvider):
                 raise e
             self.logger.error(f"ElevenLabs critical error: {e}", exc_info=True)
             raise Exception(f"An unexpected critical error occurred in ElevenLabs TTS: {e}")
-
-    def _parse_script_segments(self, script_text: str) -> List[Tuple[str, str]]:
-        segments = []
-        current_speaker = None
-        current_text_lines = []
-
-        for raw_line in script_text.splitlines():
-            line = raw_line.strip()
-            if not line:
-                continue
-
-            match = re.match(r"^\s*([^:]+?)\s*:\s*(.+)$", line)
-            
-            if match:
-                # This is a new speaker line.
-                # First, save the previous speaker's collected text if it exists.
-                if current_speaker and current_text_lines:
-                    full_text = " ".join(current_text_lines)
-                    # Sanitize the joined text, then remove any newlines for ElevenLabs.
-                    sanitized_text = sanitize_text(full_text).replace('\n', ' ').replace('\r', '')
-                    if sanitized_text:
-                        segments.append((current_speaker, sanitized_text))
-
-                # Start the new speaker's block.
-                current_speaker = match.group(1).strip()
-                current_text_lines = [match.group(2).strip()]
-            elif current_speaker:
-                # This is a continuation of the current speaker's dialogue.
-                current_text_lines.append(line)
-
-        # After the loop, add the last speaker's segment if it exists.
-        if current_speaker and current_text_lines:
-            full_text = " ".join(current_text_lines)
-            sanitized_text = sanitize_text(full_text).replace('\n', ' ').replace('\r', '')
-            if sanitized_text:
-                segments.append((current_speaker, sanitized_text))
-        
-        return segments
 
 
 def update_elevenlabs_quota(api_key: str, status_callback=print) -> Optional[str]:
