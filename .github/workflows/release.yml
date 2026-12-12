@@ -100,8 +100,13 @@ jobs:
         run: |
           # Install the python-tk formula, which guarantees the Tcl/Tk GUI toolkit is included.
           # This is the definitive fix for "ModuleNotFoundError: No module named 'tkinter'".
-          brew install python-tk@3.10
-          echo "$(brew --prefix python@3.10)/bin" >> $GITHUB_PATH
+          # Skip it when Python already works: Homebrew has no Intel bottles for it anymore, so an
+          # upgrade would compile Python and its dependencies from source.
+          PYTHON_BIN="$(brew --prefix)/opt/python@3.10/bin"
+          if ! "$PYTHON_BIN/python3.10" -c "import tkinter, ssl"; then
+            brew install python-tk@3.10
+          fi
+          echo "$PYTHON_BIN" >> $GITHUB_PATH
 
       - uses: actions/checkout@v4
         with:
@@ -250,7 +255,7 @@ jobs:
   publish-docker:
     name: Publish Docker Image
     runs-on: ubuntu-latest
-    needs: [release]
+    needs: [test] # Does not use the desktop builds
 
     steps:
       - name: Checkout repository

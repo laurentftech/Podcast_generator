@@ -4,7 +4,9 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [2.0.1] - 2026-12-12
+## [2.0.2] - 2026-12-12
+
+Version 2.0.1 was tagged but never released.
 
 ### Fixed
 - **Gemini TTS**: Migrated to the Gemini 3.8 TTS models (`gemini-3.8-flash-tts`, then `gemini-3.8-flash-lite-tts`) through the Interactions API. The previous preview models are shut down by Google on 2026-12-18; if one is still set in `GEMINI_TTS_MODEL`, it is ignored
