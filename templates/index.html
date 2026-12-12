@@ -836,7 +836,7 @@
                 const voices = (providerToRender === 'elevenlabs') ? allVoices.elevenlabs : allVoices.gemini;
 
                 if (!voices || (providerToRender === 'elevenlabs' && voices.length === 0)) {
-                    voiceSettingsContainer.innerHTML = '<p>No voices available for this provider. Please check your API key and the server's network connection, then try again.</p>';
+                    voiceSettingsContainer.innerHTML = '<p>No voices available for this provider. Please check your API key and the network connection of the server, then try again.</p>';
                     return;
                 }
 

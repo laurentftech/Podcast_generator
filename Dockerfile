@@ -50,7 +50,7 @@ ENV DEMO_AVAILABLE=1
 EXPOSE 8000
 
 # Start backend
-CMD ["gunicorn", "--bind", "0.0.0.0:8000", "app:app"]
+CMD ["gunicorn", "--bind", "0.0.0.0:8000", "--threads", "8", "app:app"]
 
 
 # ================================
@@ -65,4 +65,4 @@ ENV DEMO_AVAILABLE=0
 EXPOSE 8000
 
 # Start backend
-CMD ["gunicorn", "--bind", "0.0.0.0:8000", "app:app"]
+CMD ["gunicorn", "--bind", "0.0.0.0:8000", "--threads", "8", "app:app"]
