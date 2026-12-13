@@ -336,6 +336,14 @@ docker run -d -p 8000:8000 \
 
 The web interface will be available at `http://localhost:8000`
 
+### Podcast History
+
+The web interface keeps every generated podcast (script, MP3 and voices), so that you can play it, download it, reopen its script, regenerate it or delete it later.
+
+In Docker, the history and the settings are stored in the mounted `config` folder and survive container updates: each podcast has its own folder in `config/podcasts/`. Set `PODCAST_DATA_DIR` to store them elsewhere.
+
+⚠️ There are no user accounts: anyone who can open the page can see and delete the whole history.
+
 ### Building from Source
 
 ```bash

@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2.1.0] - 2026-12-13
+
+### Added
+- **Web Interface**: History of the generated podcasts. Each script is saved with its MP3 and its voices, and can be played, downloaded, reopened, regenerated with the same voices, or deleted
+  - The script is saved before the generation starts, so it is not lost if the generation fails
+- **Docker**: The history and the settings are stored in the mounted `config` folder (`PODCAST_DATA_DIR`) and survive container updates
+
+### Changed
+- **API**: `POST /api/generate_demo` takes a `podcast_id` instead of an `audio_filename`
+
+### Fixed
+- **Web Interface**: A new speaker configured in the settings is accepted immediately, without reloading the page
+- **Web Interface**: Generating the same script twice no longer overwrites the first MP3
+- **Filenames**: When the first line contains only annotations or punctuation, the next line is used instead of a random name
+
 ## [2.0.3] - 2026-12-12
 
 ### Fixed

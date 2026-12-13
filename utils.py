@@ -59,6 +59,11 @@ def find_ffplay_path() -> Optional[str]:
     return _find_command_path("ffplay")
 
 
+def find_ffprobe_path() -> Optional[str]:
+    """Finds the path to the ffprobe executable."""
+    return _find_command_path("ffprobe")
+
+
 def sanitize_text(text: str) -> str:
     if not text:
         return ""

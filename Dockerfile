@@ -10,6 +10,9 @@ WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
 
+# Keep the settings and the podcast history in the mounted config folder
+ENV PODCAST_DATA_DIR=/app/config
+
 # Install system deps (ffmpeg required)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \

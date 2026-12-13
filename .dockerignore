@@ -4,7 +4,8 @@
 !.env.example
 
 # User data and local files
-config/analysis_prompt.txt
+config/*
+!config/*.example
 logs/
 instance/
 
@@ -17,6 +18,7 @@ instance/
 .kilocode/
 .openlore/
 .spec-gen/
+.playwright-mcp/
 .pytest_cache/
 **/__pycache__/
 **/.DS_Store

@@ -362,6 +362,55 @@
         #instruction-container {
             display: none; /* Hide by default */
         }
+
+        /* Podcast history */
+        #history-container {
+            text-align: left;
+        }
+        #history-container h2 {
+            margin-top: 0;
+        }
+        .history-entry {
+            padding: 1em 0;
+            border-top: 1px solid var(--input-border-color);
+        }
+        .history-title {
+            font-weight: bold;
+            overflow-wrap: anywhere;
+        }
+        .history-details {
+            font-size: 0.85em;
+            opacity: 0.8;
+            margin: 4px 0 8px;
+        }
+        .history-error {
+            font-size: 0.85em;
+            color: var(--error-text);
+            margin-bottom: 8px;
+            overflow-wrap: anywhere;
+        }
+        .history-actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+        }
+        .history-actions .button {
+            padding: 6px 12px;
+            font-size: 0.85em;
+        }
+        .history-actions .delete-btn {
+            background-color: #dc3545;
+        }
+        .history-entry audio {
+            display: block;
+            width: 100%;
+            margin-top: 10px;
+        }
+        #status .button {
+            margin-left: 10px;
+            padding: 5px 10px;
+            font-size: 0.85em;
+        }
     </style>
 </head>
 <body>
@@ -411,6 +460,13 @@
         </form>
         <div id="status"></div>
         <div id="result"></div>
+    </div>
+
+    <div class="container" id="history-container">
+        <h2>History</h2>
+        <div id="history-message"></div>
+        <div id="history-list"></div>
+        <button type="button" id="history-more-btn" class="button" style="display: none;">Show more</button>
     </div>
 
     <!-- Settings Modal -->
@@ -502,7 +558,7 @@
             let currentSettings = {};
             let modalProvider = null; // New variable to hold provider selected in modal
             let sampleAudio = null;
-            let lastGeneratedFilename = null;
+            let lastGeneratedId = null;
             const demoAvailable = {{ demo_available|tojson }};
             let currentTaskId = null;
             let pollingInterval = null;
@@ -966,6 +1022,21 @@
                 updateFormattedScriptPreview(); // Re-run preview and validation after visibility change
             }
 
+            // Saves settings on the server and, if it worked, updates the page with them
+            async function postSettings(settingsToSave) {
+                const response = await fetch('/api/settings', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(settingsToSave)
+                });
+                if (response.ok) {
+                    Object.assign(currentSettings, settingsToSave);
+                    updateTtsStatusBar();
+                    updateMainUIProviderVisibility();
+                }
+                return response;
+            }
+
             saveSettingsBtn.onclick = async function() {
                 const newProvider = modalProvider; // Use the provider selected in the modal
                 const newSpeakerVoices = {};
@@ -994,20 +1065,13 @@
                     speaker_voices_elevenlabs: hasVoices && newProvider === 'elevenlabs' ? newSpeakerVoicesElevenlabs : currentSettings.speaker_voices_elevenlabs,
                 };
                 try {
-                    const response = await fetch('/api/settings', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify(settingsToSave)
-                    });
+                    const response = await postSettings(settingsToSave);
                     if (response.ok) {
                         statusDiv.textContent = 'Settings saved!';
                         statusDiv.classList.remove('status-error');
                         statusDiv.classList.add('status-success');
                         setTimeout(() => { statusDiv.style.display = 'none'; }, 3000);
                         closeModal(settingsModal);
-                        updateTtsStatusBar(); // Refresh status bar after saving settings
-                        currentSettings.tts_provider = newProvider; // Update main settings object
-                        updateMainUIProviderVisibility(); // Update main UI based on new saved provider
                     } else {
                         const errorData = await response.json();
                         statusDiv.textContent = `Failed to save settings: ${errorData.error || 'Unknown error'}`;
@@ -1041,6 +1105,7 @@
                 stopBtn.style.display = 'none';
                 stopBtn.disabled = false; // Re-enable stop button for next run
                 setScriptEditingEnabled(true);
+                setHistoryActionsEnabled(true);
                 if (pollingInterval) {
                     clearInterval(pollingInterval);
                     pollingInterval = null;
@@ -1070,22 +1135,25 @@
                         resultContainer.appendChild(downloadLink);
                         resultContainer.appendChild(audioPlayer);
                         resultDiv.appendChild(resultContainer);
-                        lastGeneratedFilename = data.result.filename;
+                        lastGeneratedId = taskId;
                         if (demoAvailable && demoBtn) {
                             demoBtn.disabled = false;
                         }
                         updateTtsStatusBar();
                         resetGenerationUI();
+                        loadHistory();
                     } else if (data.status === 'failed') {
                         playGong();
                         statusDiv.textContent = `Error: ${data.error || 'Unknown error'}`;
                         statusDiv.classList.remove('status-success');
                         statusDiv.classList.add('status-error');
                         resetGenerationUI();
+                        loadHistory();
                     } else if (data.status === 'cancelled') {
                         statusDiv.textContent = 'Generation cancelled by user.';
                         statusDiv.classList.remove('status-success', 'status-error');
                         resetGenerationUI();
+                        loadHistory();
                     }
                     // If status is 'running' or 'stopping', do nothing and wait for the next poll.
                 } catch (error) {
@@ -1096,9 +1164,8 @@
                 }
             }
 
-            document.getElementById('podcast-form').addEventListener('submit', async function(event) {
-                event.preventDefault();
-
+            // Starts a generation on the server and follows its progress
+            async function startGeneration(url, formData) {
                 // Initialize AudioContext on user action
                 if (!audioCtx) {
                     try {
@@ -1107,7 +1174,43 @@
                         console.error("Web Audio API is not supported in this browser.", e);
                     }
                 }
-                
+
+                statusDiv.style.display = 'block';
+                statusDiv.textContent = 'Starting generation...';
+                statusDiv.classList.remove('status-success', 'status-error');
+                resultDiv.innerHTML = '';
+                generateBtn.disabled = true;
+                generateBtn.classList.add('generating');
+                generateBtn.textContent = 'Generating...';
+                stopBtn.style.display = 'inline-block'; // Show stop button
+                setScriptEditingEnabled(false); // Disable editing
+                setHistoryActionsEnabled(false);
+                if (demoAvailable && demoBtn) {
+                    demoBtn.disabled = true;
+                }
+                lastGeneratedId = null;
+
+                try {
+                    const response = await fetch(url, { method: 'POST', body: formData });
+                    const data = await response.json();
+                    if (response.ok && data.task_id) {
+                        currentTaskId = data.task_id;
+                        pollingInterval = setInterval(() => pollTaskStatus(data.task_id), 2000);
+                        loadHistory();
+                        return true;
+                    }
+                    statusDiv.textContent = `Error starting task: ${data.error || 'Unknown error'}`;
+                } catch (error) {
+                    statusDiv.textContent = 'A network error occurred. Could not start generation.';
+                }
+                statusDiv.classList.add('status-error');
+                resetGenerationUI();
+                return false;
+            }
+
+            document.getElementById('podcast-form').addEventListener('submit', async function(event) {
+                event.preventDefault();
+
                 const instructionText = instructionContainer.style.display !== 'none' ? instructionTextarea.value : '';
                 const scriptText = scriptTextarea.value;
                 const combinedScript = (instructionText.trim() ? instructionText + '\n' : '') + scriptText;
@@ -1119,47 +1222,212 @@
                 
                 const formData = new FormData();
                 formData.append('script', combinedScript); // Send the full combined script
-
-                statusDiv.style.display = 'block';
-                statusDiv.textContent = 'Starting generation...';
-                statusDiv.classList.remove('status-success', 'status-error');
-                resultDiv.innerHTML = '';
-                generateBtn.disabled = true;
-                generateBtn.classList.add('generating');
-                generateBtn.textContent = 'Generating...';
-                stopBtn.style.display = 'inline-block'; // Show stop button
-                setScriptEditingEnabled(false); // Disable editing
-                if (demoAvailable && demoBtn) {
-                    demoBtn.disabled = true;
-                }
-                lastGeneratedFilename = null;
+                formData.append('instruction', instructionText); // To restore both fields from the history
 
                 // Close the script accordion
-                const scriptAccordion = document.querySelector('.accordion');
                 if (scriptAccordion.classList.contains('active')) {
                     scriptAccordion.click();
                 }
 
-                try {
-                    const response = await fetch('/generate', {
-                        method: 'POST',
-                        body: formData
-                    });
-                    const data = await response.json();
-                    if (response.ok && data.task_id) {
-                        currentTaskId = data.task_id;
-                        pollingInterval = setInterval(() => pollTaskStatus(currentTaskId), 2000);
-                    } else {
-                        statusDiv.textContent = `Error starting task: ${data.error || 'Unknown error'}`;
-                        statusDiv.classList.add('status-error');
-                        resetGenerationUI();
-                    }
-                } catch (error) {
-                    statusDiv.textContent = 'A network error occurred. Could not start generation.';
-                    statusDiv.classList.add('status-error');
-                    resetGenerationUI();
+                if (await startGeneration('/generate', formData)) {
+                    savedScript = scriptText;
                 }
             });
+
+            // --- Podcast History ---
+            const historyMessage = document.getElementById('history-message');
+            const historyList = document.getElementById('history-list');
+            const historyMoreBtn = document.getElementById('history-more-btn');
+            const scriptAccordion = document.querySelector('.accordion');
+            const HISTORY_PAGE_SIZE = 10;
+            let historyLimit = HISTORY_PAGE_SIZE;
+            let historyTimer = null;
+            let savedScript = scriptTextarea.value; // Last script that can be found again (default or in the history)
+
+            async function loadHistory() {
+                clearTimeout(historyTimer);
+                try {
+                    const response = await fetch('/api/podcasts');
+                    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                    const podcasts = (await response.json()).podcasts;
+                    renderHistory(podcasts);
+                    // Also follows the generations started from another page
+                    if (podcasts.some(podcast => podcast.status === 'running')) {
+                        clearTimeout(historyTimer);
+                        historyTimer = setTimeout(loadHistory, 3000);
+                    }
+                } catch (error) {
+                    console.error("Error loading history:", error);
+                    historyMessage.textContent = 'Could not load the history.';
+                }
+            }
+
+            function renderHistory(podcasts) {
+                historyMessage.textContent = podcasts.length === 0 ? 'The podcasts you generate will appear here.' : '';
+                const visible = podcasts.slice(0, historyLimit);
+                historyMoreBtn.style.display = podcasts.length > visible.length ? 'inline-block' : 'none';
+
+                // Entries that did not change are left in place, so that a podcast being played is not interrupted.
+                const existing = new Map([...historyList.children].map(row => [row.dataset.state, row]));
+                const rows = visible.map(podcast => existing.get(JSON.stringify(podcast)) || createHistoryRow(podcast));
+                [...historyList.children].filter(row => !rows.includes(row)).forEach(row => row.remove());
+                rows.forEach((row, i) => {
+                    if (historyList.children[i] !== row) historyList.insertBefore(row, historyList.children[i] || null);
+                });
+                setHistoryActionsEnabled(!generateBtn.classList.contains('generating'));
+            }
+
+            function formatDuration(seconds) {
+                const total = Math.round(seconds);
+                return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+            }
+
+            function createHistoryRow(podcast) {
+                const row = document.createElement('div');
+                row.className = 'history-entry';
+                row.dataset.state = JSON.stringify(podcast);
+
+                const addText = (className, text) => {
+                    const div = document.createElement('div');
+                    div.className = className;
+                    div.textContent = text;
+                    row.appendChild(div);
+                };
+                addText('history-title', podcast.title || 'Untitled podcast');
+                const voices = Object.entries(podcast.voices).map(([speaker, voice]) => `${speaker}: ${voice}`).join(', ');
+                const date = new Date(podcast.created_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+                const duration = podcast.duration ? formatDuration(podcast.duration) : '';
+                addText('history-details', [date, duration, podcast.provider_name, voices].filter(Boolean).join(' · '));
+                if (podcast.status === 'running') {
+                    addText('history-details', 'Generating...');
+                    return row;
+                }
+                if (podcast.error) {
+                    addText('history-error', podcast.error);
+                }
+
+                const actions = document.createElement('div');
+                actions.className = 'history-actions';
+                row.appendChild(actions);
+                const addButton = (text, onclick, className = '') => {
+                    const button = document.createElement('button');
+                    button.type = 'button';
+                    button.className = `button ${className}`;
+                    button.textContent = text;
+                    button.onclick = () => onclick(button);
+                    actions.appendChild(button);
+                };
+                if (podcast.audio_url) {
+                    addButton('Play', button => {
+                        const player = document.createElement('audio');
+                        player.controls = true;
+                        player.src = podcast.audio_url;
+                        row.appendChild(player);
+                        button.remove();
+                        player.play().catch(error => console.error("Could not play the podcast:", error));
+                    });
+                    const downloadLink = document.createElement('a');
+                    downloadLink.className = 'button';
+                    downloadLink.href = podcast.audio_url;
+                    downloadLink.download = podcast.filename;
+                    downloadLink.textContent = 'Download MP3';
+                    actions.appendChild(downloadLink);
+                }
+                addButton('Open script', () => openScript(podcast.id), 'locked-while-generating');
+                addButton('Regenerate', () => {
+                    statusDiv.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    startGeneration(`/api/podcasts/${podcast.id}/regenerate`);
+                }, 'locked-while-generating');
+                addButton('Delete', () => deletePodcast(podcast), 'delete-btn');
+                return row;
+            }
+
+            function setHistoryActionsEnabled(enabled) {
+                historyList.querySelectorAll('.locked-while-generating').forEach(button => button.disabled = !enabled);
+            }
+
+            function showStatus(message, isError) {
+                statusDiv.textContent = message;
+                statusDiv.classList.toggle('status-error', isError);
+                statusDiv.classList.toggle('status-success', !isError);
+                statusDiv.style.display = 'block';
+            }
+
+            async function openScript(podcastId) {
+                if (scriptTextarea.value.trim() && scriptTextarea.value !== savedScript
+                    && !confirm('Replace the current script? It has not been generated yet and will be lost.')) {
+                    return;
+                }
+                try {
+                    const response = await fetch(`/api/podcasts/${podcastId}`);
+                    const podcast = await response.json();
+                    if (!response.ok) throw new Error(podcast.error);
+
+                    scriptTextarea.value = podcast.script;
+                    savedScript = scriptTextarea.value;
+                    if (podcast.settings.tts_provider === 'gemini') {
+                        instructionTextarea.value = podcast.instruction;
+                    }
+                    updateFormattedScriptPreview();
+                    if (!scriptAccordion.classList.contains('active')) {
+                        scriptAccordion.click();
+                    }
+                    showStatus('Script opened.', false);
+                    offerVoices(podcast.settings);
+                    scriptAccordion.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                } catch (error) {
+                    showStatus(`Could not open this script: ${error.message}`, true);
+                }
+            }
+
+            // Offers to go back to the provider and voices of a podcast, if they are not the current ones
+            function offerVoices(settings) {
+                const voicesKey = settings.tts_provider === 'elevenlabs' ? 'speaker_voices_elevenlabs' : 'speaker_voices';
+                const voiceId = voice => (voice && voice.id) || voice;
+                const currentVoices = currentSettings[voicesKey] || {};
+                const sameVoices = Object.entries(settings[voicesKey]).every(
+                    ([speaker, voice]) => voiceId(currentVoices[speaker]) === voiceId(voice));
+                if (sameVoices && settings.tts_provider === currentSettings.tts_provider) return;
+
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'button';
+                button.textContent = 'Use its voices too';
+                button.onclick = async () => {
+                    button.disabled = true;
+                    try {
+                        const response = await postSettings({
+                            tts_provider: settings.tts_provider,
+                            [voicesKey]: { ...currentSettings[voicesKey], ...settings[voicesKey] }
+                        });
+                        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                        showStatus('Script opened, with its voices.', false);
+                    } catch (error) {
+                        showStatus(`Could not restore the voices: ${error.message}`, true);
+                    }
+                };
+                statusDiv.appendChild(button);
+            }
+
+            async function deletePodcast(podcast) {
+                if (!confirm(`Delete "${podcast.title || 'Untitled podcast'}"? Its script and audio will be permanently lost.`)) return;
+                try {
+                    const response = await fetch(`/api/podcasts/${podcast.id}`, { method: 'DELETE' });
+                    // 404: already deleted from another page
+                    if (!response.ok && response.status !== 404) {
+                        throw new Error((await response.json()).error);
+                    }
+                } catch (error) {
+                    showStatus(`Could not delete this podcast: ${error.message}`, true);
+                }
+                loadHistory();
+            }
+
+            historyMoreBtn.onclick = () => {
+                historyLimit += HISTORY_PAGE_SIZE;
+                loadHistory();
+            };
+            loadHistory();
 
             stopBtn.onclick = async function() {
                 if (!currentTaskId) return;
@@ -1181,7 +1449,7 @@
 
             if (demoAvailable && generateDemoConfirmBtn) { // Check if generateDemoConfirmBtn exists
                 generateDemoConfirmBtn.onclick = async function() {
-                    if (!lastGeneratedFilename) {
+                    if (!lastGeneratedId) {
                         alert("Please generate a podcast first.");
                         return;
                     }
@@ -1196,7 +1464,7 @@
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({
                                 script: cleanScript((instructionContainer.style.display !== 'none' ? instructionTextarea.value + '\n' : '') + scriptTextarea.value), // Combined script
-                                audio_filename: lastGeneratedFilename,
+                                podcast_id: lastGeneratedId,
                                 title: document.getElementById('demo-title').value,
                                 subtitle: document.getElementById('demo-subtitle').value
                             })
