@@ -529,6 +529,7 @@
         </div>
     </div>
 
+    <script src="/static/speakers.js"></script>
     <script>
         document.addEventListener('DOMContentLoaded', function() {
             const generateBtn = document.getElementById('generate-btn');
@@ -624,23 +625,23 @@
             }
 
             function cleanScript(text) {
-                return text.split('\n').filter(line => /^\s*([^:]+?)\s*:\s*.+/.test(line)).join('\n');
+                const speakers = getSpeakers(text);
+                return text.split('\n').filter(line => splitSpeakerLine(line, speakers)).join('\n');
+            }
+
+            // Speakers of a script, including those that only have a voice for the other provider
+            function getSpeakers(text) {
+                return findSpeakers(text, [
+                    ...Object.keys(currentSettings.speaker_voices || {}),
+                    ...Object.keys(currentSettings.speaker_voices_elevenlabs || {})
+                ]);
             }
 
             function validateSpeakersInUI() {
                 const provider = currentSettings.tts_provider || 'elevenlabs';
                 const scriptText = scriptTextarea.value;
 
-                // Split into lines and only process lines that start with "Speaker:"
-                const lines = scriptText.split('\n');
-                const speakersInScript = [];
-                for (const line of lines) {
-                    const match = line.match(/^\s*([^:]+?)\s*:/);
-                    if (match) {
-                        speakersInScript.push(match[1].trim());
-                    }
-                }
-                const uniqueSpeakers = [...new Set(speakersInScript)];
+                const uniqueSpeakers = [...getSpeakers(scriptText)];
 
                 if (uniqueSpeakers.length === 0 && scriptText.trim().length > 0) {
                     speakerValidationErrorDiv.textContent = "No valid speakers found. Use the 'Speaker: Dialogue' format.";
@@ -654,7 +655,7 @@
                 const invalidSpeakers = uniqueSpeakers.filter(s => !validSpeakers.has(s));
 
                 if (invalidSpeakers.length > 0) {
-                    speakerValidationErrorDiv.textContent = `The following speakers are not configured: ${invalidSpeakers.join(', ')}. Please configure them in Settings.`;
+                    speakerValidationErrorDiv.textContent = `The following speakers are not configured: ${invalidSpeakers.join(', ')}. Please configure them in Settings. If this is not a speaker, join the line to the previous one.`;
                     speakerValidationErrorDiv.style.display = 'block';
                     generateBtn.disabled = true;
                     return;
@@ -705,13 +706,14 @@
                 }
 
                 // Process script lines: apply speaker validation
+                const speakers = getSpeakers(scriptText);
                 scriptText.split('\n').forEach(line => {
-                    const speakerMatch = line.match(/^\s*([^:]+?)\s*:(.*)$/);
+                    const speakerLine = splitSpeakerLine(line, speakers);
 
                     let processedLine;
 
-                    if (speakerMatch) {
-                        const speakerName = speakerMatch[1].trim();
+                    if (speakerLine) {
+                        const speakerName = speakerLine[0];
                         const speakerTagText = line.substring(0, line.indexOf(':') + 1);
                         const dialoguePart = line.substring(line.indexOf(':') + 1);
 
@@ -897,12 +899,7 @@
                 }
 
                 const scriptText = scriptTextarea.value; // Use the actual textarea value
-                const lines = scriptText.split('\n');
-                const speakersInScript = lines.map(line => {
-                    const match = line.match(/^\s*([^:]+?)\s*:/);
-                    return match ? match[1].trim() : null;
-                }).filter(Boolean);
-                const uniqueSpeakers = [...new Set(speakersInScript)];
+                const uniqueSpeakers = [...getSpeakers(scriptText)];
 
                 if (uniqueSpeakers.length === 0) {
                     voiceSettingsContainer.innerHTML = '<p>No speakers found in the script (e.g., "John: ..."). Check the script format.</p>';

@@ -9,7 +9,8 @@ import os
 import subprocess
 import logging
 import getpass
-from typing import Optional, Any, Dict, List, Tuple
+from collections import Counter
+from typing import Optional, Any, Dict, Iterable, List, Set, Tuple
 import tempfile
 import threading
 
@@ -147,17 +148,65 @@ class TTSProvider:
         raise NotImplementedError
 
 
-def split_speaker_line(line: str) -> Optional[Tuple[str, str]]:
-    """Splits 'Speaker: text' into (speaker, text). Returns None for any other line."""
+# Speaker detection. static/speakers.js does the same in the web page: keep them in sync.
+NAME_PARTICLES = {"de", "du", "des", "la", "le", "les", "van", "von", "der", "den", "di", "da", "el", "of", "the", "and", "et"}
+NAME_ARTICLES = {"le", "la", "les", "un", "une", "the", "el", "der", "die", "das"}
+NOT_IN_NAMES = set(',;!?"«»…')
+
+
+def _split_label(line: str) -> Optional[Tuple[str, str]]:
+    """Splits 'label: text' into (label, text). Returns None if the colon cannot follow a name."""
     # No regular expression here: they are slow on lines with many spaces.
-    speaker, _, text = line.partition(":")
-    if not speaker.strip() or not text:
+    label, _, text = line.partition(":")
+    is_time = label[-1:].isdecimal() and text[:1].isdecimal()
+    if not label.strip() or not text.strip() or is_time or text.strip().startswith("//"):
         return None
-    return speaker.strip(), text.strip()
+    return label.strip(), text.strip()
 
 
-def parse_script_segments(script_text: str) -> List[Tuple[str, str]]:
+def _looks_like_name(label: str) -> bool:
+    # Ignore what may surround a name: '**John**', 'John (angry)', '[happy] John'
+    name = re.sub(r"\([^()]*\)|\[[^\[\]]*\]", " ", label).strip(" \t*_#-")
+    words = name.split()
+    if not 1 <= len(words) <= 4 or NOT_IN_NAMES & set(name):
+        return False
+
+    def starts_like_name(word: str) -> bool:
+        return word[:1].isalpha() and not word[:1].islower()
+
+    if not starts_like_name(words[0]):
+        return False
+    # 'Le narrateur', but not 'Il dit'
+    if len(words) == 2 and words[0].lower() in NAME_ARTICLES:
+        return True
+    return all(starts_like_name(re.sub(r"^[dl]['’]", "", word)) or word[0].isdecimal() or word in NAME_PARTICLES
+               for word in words[1:])
+
+
+def find_speakers(script_text: str, known_speakers: Iterable[str] = ()) -> Set[str]:
+    """
+    Returns the speakers of a script: the labels before a colon, at the start of a line, that
+    have a voice, look like a name or are used several times. Other colons belong to the text.
+    """
+    known_speakers = {name.lower() for name in known_speakers}  # 'john' is a typo for 'John', not text
+    labels = Counter(parts[0] for parts in map(_split_label, script_text.splitlines()) if parts)
+
+    def is_repeated(label: str) -> bool:
+        return (labels[label] > 1 and len(label.split()) <= 3
+                and label[0].isalpha() and not NOT_IN_NAMES & set(label))
+
+    return {label for label in labels if label.lower() in known_speakers or _looks_like_name(label) or is_repeated(label)}
+
+
+def split_speaker_line(line: str, speakers: Set[str]) -> Optional[Tuple[str, str]]:
+    """Splits 'Speaker: text' into (speaker, text). Returns None if the line does not start with one of the speakers."""
+    parts = _split_label(line)
+    return parts if parts and parts[0] in speakers else None
+
+
+def parse_script_segments(script_text: str, known_speakers: Iterable[str] = ()) -> List[Tuple[str, str]]:
     """Splits a script into (speaker, text) turns. Text before the first speaker is ignored."""
+    speakers = find_speakers(script_text, known_speakers)
     segments = []
     current_speaker = None
     current_text_lines = []
@@ -167,7 +216,7 @@ def parse_script_segments(script_text: str) -> List[Tuple[str, str]]:
         if not line:
             continue
 
-        speaker_line = split_speaker_line(line)
+        speaker_line = split_speaker_line(line, speakers)
 
         if speaker_line:
             # This is a new speaker line.
@@ -196,11 +245,12 @@ def parse_script_segments(script_text: str) -> List[Tuple[str, str]]:
     return segments
 
 
-def _extract_script_instruction(script_text: str) -> str:
+def _extract_script_instruction(script_text: str, known_speakers: Iterable[str] = ()) -> str:
     """Returns the reading instruction written before the first speaker line, if any."""
+    speakers = find_speakers(script_text, known_speakers)
     instruction_lines = []
     for line in script_text.splitlines():
-        if split_speaker_line(line):
+        if split_speaker_line(line, speakers):
             return " ".join(instruction_lines)
         if line.strip():
             instruction_lines.append(line.strip())
@@ -279,7 +329,7 @@ class GeminiTTS(TTSProvider):
     @staticmethod
     def _build_request(script_text: str, speaker_mapping: Dict[str, str]) -> Tuple[List[dict], Any]:
         """Converts the script into the 'content' and 'speech_config' of an Interactions API request."""
-        segments = parse_script_segments(script_text)
+        segments = parse_script_segments(script_text, speaker_mapping)
         # The settings may define more voices than the script uses: only send the ones needed.
         used_speakers = list(dict.fromkeys(speaker for speaker, _ in segments))
         unmapped = [speaker for speaker in used_speakers if not speaker_mapping.get(speaker)]
@@ -293,7 +343,7 @@ class GeminiTTS(TTSProvider):
             raise ValueError(f"Gemini TTS requires 1 or 2 speakers, but {len(used_speakers)} were provided.")
 
         multi_speaker = len(used_speakers) == 2
-        instruction = _extract_script_instruction(script_text)
+        instruction = _extract_script_instruction(script_text, speaker_mapping)
         content = []
         for speaker, text in segments:
             for annotation, spoken_text in _split_annotations(text):
@@ -379,7 +429,7 @@ class ElevenLabsTTS(TTSProvider):
         self.logger = logging.getLogger("PodcastGenerator")
 
     def synthesize(self, script_text: str, speaker_mapping: Dict[str, str], output_filepath: str, status_callback=print, stop_event: Optional[threading.Event] = None) -> str:
-        segments = parse_script_segments(script_text)
+        segments = parse_script_segments(script_text, speaker_mapping)
         if not segments:
             raise ValueError("No valid dialogue segments found in the script. Ensure lines are in 'Speaker: Text' format.")
 
@@ -471,14 +521,9 @@ def _ffmpeg_convert_inline_audio_chunks(audio_chunks: List[bytes], mime_type: st
 
 
 def validate_speakers(script_text: str, app_settings: Dict[str, Any]) -> Tuple[List[str], List[str]]:
-    # Only extract speakers from lines that are actual speaker declarations
-    # (not continuation lines within a dialogue block)
-    raw_speakers = []
-    for line in script_text.splitlines():
-        speaker_line = split_speaker_line(line)
-        if speaker_line:
-            raw_speakers.append(speaker_line[0])
-    script_speakers = set(raw_speakers)
+    # A name that has a voice for the other provider is a speaker too: it must be reported if it has none here
+    known_speakers = {name for key in ("speaker_voices", "speaker_voices_elevenlabs") for name in app_settings.get(key) or {}}
+    script_speakers = find_speakers(script_text, known_speakers)
 
     if not script_speakers:
         return [], []

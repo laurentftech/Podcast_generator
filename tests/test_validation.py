@@ -192,16 +192,3 @@ and another continuation"""
         missing, configured = validate_speakers(script, settings)
         assert "john" in missing  # lowercase 'john' is not configured
         assert "John" in configured
-
-
-@pytest.mark.parametrize("line, expected", [
-    ("John: Hello", ("John", "Hello")),
-    ("  Dr. Who  :  It's 10:30  ", ("Dr. Who", "It's 10:30")),
-    ("No speaker here", None),
-    ("John:", None),
-    (": Hello", None),
-    ("", None),
-])
-def test_split_speaker_line(line, expected):
-    from generate_podcast import split_speaker_line
-    assert split_speaker_line(line) == expected

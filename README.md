@@ -81,6 +81,8 @@ Samantha: Don't forget to subscribe to our podcast.
 
 ⚠️ The speaker names in your script (e.g., John:, Samantha:) must **exactly** match the names defined in the "Voice Settings" window. If not, the script will not be processed.
 
+A colon is only read as a speaker separator after a name at the start of a line. Elsewhere (`He said: hello`, `10:30`), it is part of the text.
+
 ### Here's an example of a script with emotional tone instructions:
 
 ```txt 

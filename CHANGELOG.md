@@ -15,6 +15,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **API**: `POST /api/generate_demo` takes a `podcast_id` instead of an `audio_filename`
 
 ### Fixed
+- **Scripts**: A colon inside the text (`He said: yes`, `10:30`, `https://...`) is no longer taken for a speaker. Only a name at the start of a line is
+- **Scripts**: A line with thousands of spaces no longer slows the server down
 - **Web Interface**: A new speaker configured in the settings is accepted immediately, without reloading the page
 - **Web Interface**: Generating the same script twice no longer overwrites the first MP3
 - **Filenames**: When the first line contains only annotations or punctuation, the next line is used instead of a random name
