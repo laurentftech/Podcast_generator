@@ -15,7 +15,7 @@ def test_page_javascript_is_valid(demo_available, tmp_path):
     with flask_app.app.test_request_context():
         html = render_template("index.html", demo_available=demo_available,
                                default_instruction="", default_script="")
-    scripts = re.findall(r"<script[^>]*>(.*?)</script>", html, re.S)
+    scripts = re.findall(r"<script[^>]*>(.*?)</script[^>]*>", html, re.S | re.I)
     assert any(script.strip() for script in scripts)
     for i, script in enumerate(scripts):
         path = tmp_path / f"script{i}.js"

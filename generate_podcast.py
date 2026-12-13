@@ -147,7 +147,13 @@ class TTSProvider:
         raise NotImplementedError
 
 
-SPEAKER_LINE_PATTERN = r"^\s*([^:]+?)\s*:\s*(.+)$"
+def split_speaker_line(line: str) -> Optional[Tuple[str, str]]:
+    """Splits 'Speaker: text' into (speaker, text). Returns None for any other line."""
+    # No regular expression here: they are slow on lines with many spaces.
+    speaker, _, text = line.partition(":")
+    if not speaker.strip() or not text:
+        return None
+    return speaker.strip(), text.strip()
 
 
 def parse_script_segments(script_text: str) -> List[Tuple[str, str]]:
@@ -161,9 +167,9 @@ def parse_script_segments(script_text: str) -> List[Tuple[str, str]]:
         if not line:
             continue
 
-        match = re.match(SPEAKER_LINE_PATTERN, line)
-        
-        if match:
+        speaker_line = split_speaker_line(line)
+
+        if speaker_line:
             # This is a new speaker line.
             # First, save the previous speaker's collected text if it exists.
             if current_speaker and current_text_lines:
@@ -174,8 +180,8 @@ def parse_script_segments(script_text: str) -> List[Tuple[str, str]]:
                     segments.append((current_speaker, sanitized_text))
 
             # Start the new speaker's block.
-            current_speaker = match.group(1).strip()
-            current_text_lines = [match.group(2).strip()]
+            current_speaker = speaker_line[0]
+            current_text_lines = [speaker_line[1]]
         elif current_speaker:
             # This is a continuation of the current speaker's dialogue.
             current_text_lines.append(line)
@@ -194,7 +200,7 @@ def _extract_script_instruction(script_text: str) -> str:
     """Returns the reading instruction written before the first speaker line, if any."""
     instruction_lines = []
     for line in script_text.splitlines():
-        if re.match(SPEAKER_LINE_PATTERN, line):
+        if split_speaker_line(line):
             return " ".join(instruction_lines)
         if line.strip():
             instruction_lines.append(line.strip())
@@ -469,9 +475,9 @@ def validate_speakers(script_text: str, app_settings: Dict[str, Any]) -> Tuple[L
     # (not continuation lines within a dialogue block)
     raw_speakers = []
     for line in script_text.splitlines():
-        match = re.match(r"^\s*([^:]+?)\s*:\s*(.+)$", line)
-        if match:
-            raw_speakers.append(match.group(1).strip())
+        speaker_line = split_speaker_line(line)
+        if speaker_line:
+            raw_speakers.append(speaker_line[0])
     script_speakers = set(raw_speakers)
 
     if not script_speakers:

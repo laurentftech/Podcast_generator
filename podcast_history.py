@@ -35,13 +35,17 @@ def write_json(path: str, data: Any) -> None:
 
 class PodcastHistory:
     def __init__(self, root: str):
-        self.root = root
+        self.root = os.path.abspath(root)
 
     def _dir(self, podcast_id: str) -> str:
         """Returns the folder of a podcast. Raises KeyError if the ID is malformed."""
         if not ID_PATTERN.fullmatch(podcast_id):
             raise KeyError(podcast_id)
-        return os.path.join(self.root, podcast_id)
+        # The pattern already rules out any path separator; this makes it explicit.
+        path = os.path.normpath(os.path.join(self.root, podcast_id))
+        if not path.startswith(self.root + os.sep):
+            raise KeyError(podcast_id)
+        return path
 
     def create(self, script: str, instruction: str, title: str, filename: str,
                settings: Dict[str, Any], speakers: List[str]) -> Dict[str, Any]:
